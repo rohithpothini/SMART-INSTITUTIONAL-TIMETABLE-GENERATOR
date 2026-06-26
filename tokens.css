@@ -1,0 +1,167 @@
+package com.smarttimetable.controller;
+
+import com.smarttimetable.model.Faculty;
+import com.smarttimetable.service.FacultyService;
+import jakarta.servlet.annotation.WebServlet;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+
+import java.io.IOException;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Module 3 — Faculty Management endpoints.
+ *
+ * Routes (relative to /api/faculty):
+ *   GET    ?action=list                          -> all faculty + their qualified subjects
+ *   GET    ?action=get&facultyId=5                -> one faculty member
+ *   GET    ?action=workload&facultyId=5            -> workload summary (Module 3 analytics)
+ *   POST   action=add&name=...&email=...&maxPerDay=...&maxPerWeek=...&subjectIds=1,2,3
+ *   POST   action=update&facultyId=5&...
+ *   POST   action=delete&facultyId=5
+ *   POST   action=blockSlot&facultyId=5&day=1&period=3
+ *   POST   action=unblockSlot&facultyId=5&day=1&period=3
+ *
+ * We deliberately route everything for one resource through a single
+ * servlet using an `action` parameter instead of creating 8 tiny servlet
+ * classes — this keeps the URL surface small and is a common, very
+ * readable pattern for student-built Java web apps using plain servlets
+ * (no framework routing available).
+ */
+@WebServlet(name = "FacultyServlet", urlPatterns = {"/api/faculty"})
+public class FacultyServlet extends BaseServlet {
+
+    private final FacultyService facultyService = new FacultyService();
+
+    @Override
+    protected void doGet(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        String action = request.getParameter("action");
+        try {
+            switch (action == null ? "" : action) {
+                case "get" -> {
+                    int facultyId = parseRequiredInt(request.getParameter("facultyId"), "facultyId");
+                    Faculty faculty = facultyService.getFacultyById(facultyId);
+                    if (faculty == null) {
+                        writeNotFound(response, "Faculty " + facultyId + " not found.");
+                    } else {
+                        writeSuccess(response, facultyToMap(faculty));
+                    }
+                }
+                case "workload" -> {
+                    int facultyId = parseRequiredInt(request.getParameter("facultyId"), "facultyId");
+                    var summary = facultyService.getWorkloadSummary(facultyId);
+                    if (summary == null) {
+                        writeNotFound(response, "Faculty " + facultyId + " not found.");
+                    } else {
+                        Map<String, Object> body = new LinkedHashMap<>();
+                        body.put("facultyId", summary.facultyId);
+                        body.put("facultyName", summary.facultyName);
+                        body.put("totalPeriodsThisWeek", summary.totalPeriodsThisWeek);
+                        body.put("maxPeriodsPerWeek", summary.maxPeriodsPerWeek);
+                        body.put("utilizationPercent", summary.utilizationPercent);
+                        writeSuccess(response, body);
+                    }
+                }
+                default -> {
+                    List<Faculty> allFaculty = facultyService.getAllFaculty();
+                    List<Object> result = new ArrayList<>();
+                    for (Faculty faculty : allFaculty) {
+                        result.add(facultyToMap(faculty));
+                    }
+                    writeSuccess(response, result);
+                }
+            }
+        } catch (Exception e) {
+            writeError(response, e);
+        }
+    }
+
+    @Override
+    protected void doPost(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        String action = request.getParameter("action");
+        try {
+            switch (action == null ? "" : action) {
+                case "add" -> {
+                    Faculty faculty = buildFacultyFromRequest(request);
+                    List<Integer> subjectIds = parseCsvIntList(request.getParameter("subjectIds"));
+                    int newId = facultyService.addFaculty(faculty, subjectIds);
+                    writeCreated(response, Map.of("facultyId", newId));
+                }
+                case "update" -> {
+                    Faculty faculty = buildFacultyFromRequest(request);
+                    faculty.setFacultyId(parseRequiredInt(request.getParameter("facultyId"), "facultyId"));
+                    facultyService.updateFaculty(faculty);
+                    writeSuccess(response, Map.of("updated", true));
+                }
+                case "delete" -> {
+                    int facultyId = parseRequiredInt(request.getParameter("facultyId"), "facultyId");
+                    facultyService.deleteFaculty(facultyId);
+                    writeSuccess(response, Map.of("deleted", true));
+                }
+                case "blockSlot" -> {
+                    int facultyId = parseRequiredInt(request.getParameter("facultyId"), "facultyId");
+                    int day = parseRequiredInt(request.getParameter("day"), "day");
+                    int period = parseRequiredInt(request.getParameter("period"), "period");
+                    facultyService.blockAvailability(facultyId, day, period);
+                    writeSuccess(response, Map.of("blocked", true));
+                }
+                case "unblockSlot" -> {
+                    int facultyId = parseRequiredInt(request.getParameter("facultyId"), "facultyId");
+                    int day = parseRequiredInt(request.getParameter("day"), "day");
+                    int period = parseRequiredInt(request.getParameter("period"), "period");
+                    facultyService.unblockAvailability(facultyId, day, period);
+                    writeSuccess(response, Map.of("unblocked", true));
+                }
+                default -> writeError(response, new IllegalArgumentException("Unknown action: " + action));
+            }
+        } catch (Exception e) {
+            writeError(response, e);
+        }
+    }
+
+    private Faculty buildFacultyFromRequest(HttpServletRequest request) {
+        Faculty faculty = new Faculty();
+        faculty.setFacultyName(request.getParameter("name"));
+        faculty.setEmail(request.getParameter("email"));
+        faculty.setMaxPeriodsPerDay(parseOptionalInt(request.getParameter("maxPerDay"), 6));
+        faculty.setMaxPeriodsPerWeek(parseOptionalInt(request.getParameter("maxPerWeek"), 24));
+        return faculty;
+    }
+
+    private List<Integer> parseCsvIntList(String csv) {
+        List<Integer> result = new ArrayList<>();
+        if (csv == null || csv.isBlank()) {
+            return result;
+        }
+        for (String part : csv.split(",")) {
+            String trimmed = part.trim();
+            if (!trimmed.isEmpty()) {
+                result.add(Integer.parseInt(trimmed));
+            }
+        }
+        return result;
+    }
+
+    private Map<String, Object> facultyToMap(Faculty faculty) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("facultyId", faculty.getFacultyId());
+        map.put("facultyName", faculty.getFacultyName());
+        map.put("email", faculty.getEmail());
+        map.put("maxPeriodsPerDay", faculty.getMaxPeriodsPerDay());
+        map.put("maxPeriodsPerWeek", faculty.getMaxPeriodsPerWeek());
+
+        List<Object> subjects = new ArrayList<>();
+        for (var subject : faculty.getSubjectsTaught()) {
+            Map<String, Object> subjectMap = new LinkedHashMap<>();
+            subjectMap.put("subjectId", subject.getSubjectId());
+            subjectMap.put("subjectName", subject.getSubjectName());
+            subjects.add(subjectMap);
+        }
+        map.put("subjectsTaught", subjects);
+        return map;
+    }
+}

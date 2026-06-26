@@ -1,0 +1,72 @@
+package com.smarttimetable.controller;
+
+import com.smarttimetable.service.ExportService;
+import jakarta.servlet.annotation.WebServlet;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+
+import java.io.IOException;
+import java.io.PrintWriter;
+
+/**
+ * Module 8 — Export endpoints: PDF, Excel, JSON.
+ *
+ * "Print" has no backend route — the frontend's Print button calls
+ * window.print() directly on the already-rendered timetable grid (see
+ * frontend/js/utils/printHelper.js), styled via an @media print CSS block.
+ *
+ * Routes (relative to /api/export):
+ *   GET ?format=pdf&versionId=7    -> application/pdf, triggers a download
+ *   GET ?format=excel&versionId=7  -> .xlsx, triggers a download
+ *   GET ?format=json&versionId=7   -> application/json, triggers a download
+ *
+ * This servlet writes raw bytes directly to the response output stream
+ * instead of going through BaseServlet's JSON helpers, since PDF/Excel are
+ * binary formats — that's why it extends BaseServlet only for the
+ * int-parsing helpers and error formatting, not writeSuccess/writeJson.
+ */
+@WebServlet(name = "ExportServlet", urlPatterns = {"/api/export"})
+public class ExportServlet extends BaseServlet {
+
+    private final ExportService exportService = new ExportService();
+
+    @Override
+    protected void doGet(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        String format = request.getParameter("format");
+        try {
+            int versionId = parseRequiredInt(request.getParameter("versionId"), "versionId");
+
+            switch (format == null ? "" : format) {
+                case "pdf" -> {
+                    byte[] pdfBytes = exportService.exportToPdf(versionId);
+                    response.setContentType("application/pdf");
+                    response.setHeader("Content-Disposition", "attachment; filename=\"timetable-" + versionId + ".pdf\"");
+                    response.setContentLength(pdfBytes.length);
+                    response.getOutputStream().write(pdfBytes);
+                    response.getOutputStream().flush();
+                }
+                case "excel" -> {
+                    byte[] excelBytes = exportService.exportToExcel(versionId);
+                    response.setContentType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+                    response.setHeader("Content-Disposition", "attachment; filename=\"timetable-" + versionId + ".xlsx\"");
+                    response.setContentLength(excelBytes.length);
+                    response.getOutputStream().write(excelBytes);
+                    response.getOutputStream().flush();
+                }
+                case "json" -> {
+                    String json = exportService.exportToJson(versionId);
+                    response.setContentType("application/json");
+                    response.setCharacterEncoding("UTF-8");
+                    response.setHeader("Content-Disposition", "attachment; filename=\"timetable-" + versionId + ".json\"");
+                    try (PrintWriter writer = response.getWriter()) {
+                        writer.write(json);
+                    }
+                }
+                default -> writeError(response, new IllegalArgumentException(
+                        "Unknown export format: " + format + ". Use pdf, excel, or json."));
+            }
+        } catch (Exception e) {
+            writeError(response, e);
+        }
+    }
+}

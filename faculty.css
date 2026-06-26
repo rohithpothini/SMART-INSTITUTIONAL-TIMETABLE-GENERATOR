@@ -1,0 +1,79 @@
+package com.smarttimetable.controller;
+
+import com.smarttimetable.model.ConflictReport;
+import com.smarttimetable.service.AnalyticsService;
+import jakarta.servlet.annotation.WebServlet;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Module 6 — Analytics endpoints: faculty workload chart data, subject
+ * distribution chart data, conflict reports, and quality score.
+ *
+ * Routes (relative to /api/analytics):
+ *   GET ?action=facultyWorkload&versionId=7
+ *   GET ?action=subjectDistribution&versionId=7
+ *   GET ?action=conflicts&versionId=7
+ *   GET ?action=score&versionId=7
+ *   GET (no action / action=snapshot) &versionId=7   -> everything in one call, for the Analytics page
+ */
+@WebServlet(name = "AnalyticsServlet", urlPatterns = {"/api/analytics"})
+public class AnalyticsServlet extends BaseServlet {
+
+    private final AnalyticsService analyticsService = new AnalyticsService();
+
+    @Override
+    protected void doGet(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        String action = request.getParameter("action");
+        try {
+            int versionId = parseRequiredInt(request.getParameter("versionId"), "versionId");
+
+            switch (action == null ? "" : action) {
+                case "facultyWorkload" -> writeSuccess(response, analyticsService.getFacultyWorkloadDistribution(versionId));
+                case "subjectDistribution" -> writeSuccess(response, analyticsService.getSubjectDistribution(versionId));
+                case "conflicts" -> {
+                    List<ConflictReport> conflicts = analyticsService.getConflictReport(versionId);
+                    List<Object> result = new ArrayList<>();
+                    for (ConflictReport conflict : conflicts) {
+                        Map<String, Object> map = new LinkedHashMap<>();
+                        map.put("conflictType", conflict.getConflictType().name());
+                        map.put("dayIndex", conflict.getDayIndex());
+                        map.put("periodIndex", conflict.getPeriodIndex());
+                        map.put("description", conflict.getDescription());
+                        result.add(map);
+                    }
+                    writeSuccess(response, result);
+                }
+                case "score" -> writeSuccess(response, Map.of("qualityScore", analyticsService.getQualityScore(versionId)));
+                default -> { // "snapshot" or unspecified — everything the Analytics page needs in one call
+                    var snapshot = analyticsService.getFullSnapshot(versionId);
+
+                    List<Object> conflictList = new ArrayList<>();
+                    for (ConflictReport conflict : snapshot.conflicts) {
+                        Map<String, Object> map = new LinkedHashMap<>();
+                        map.put("conflictType", conflict.getConflictType().name());
+                        map.put("dayIndex", conflict.getDayIndex());
+                        map.put("periodIndex", conflict.getPeriodIndex());
+                        map.put("description", conflict.getDescription());
+                        conflictList.add(map);
+                    }
+
+                    Map<String, Object> body = new LinkedHashMap<>();
+                    body.put("facultyWorkload", snapshot.facultyWorkload);
+                    body.put("subjectDistribution", snapshot.subjectDistribution);
+                    body.put("conflicts", conflictList);
+                    body.put("qualityScore", snapshot.qualityScore);
+                    writeSuccess(response, body);
+                }
+            }
+        } catch (Exception e) {
+            writeError(response, e);
+        }
+    }
+}

@@ -1,0 +1,214 @@
+package com.smarttimetable.service;
+
+import com.smarttimetable.dao.*;
+import com.smarttimetable.engine.*;
+import com.smarttimetable.model.*;
+
+import java.sql.SQLException;
+import java.util.*;
+
+/**
+ * The orchestrator for Module 2 (Timetable Engine) + Module 7 (Persistence).
+ *
+ * This is the ONLY class that knows how to turn "generate a timetable for
+ * section X" into the full pipeline:
+ *   1. Pull every piece of data the engine needs out of the database
+ *      (subjects, qualified faculty, availability blocks, other sections'
+ *      busy slots, fixed periods) and assemble a SchedulingContext.
+ *   2. Run TimetableEngine.generate() — pure in-memory, no DB calls inside it.
+ *   3. Run ConflictChecker + QualityScorer on the result.
+ *   4. Persist everything as a NEW TimetableVersion + its TimetableSlots +
+ *      ConflictReports — never overwriting a previous version (Module 7).
+ *
+ * Keeping this orchestration OUT of the servlet layer means the same
+ * generation logic could be triggered from a CLI tool, a scheduled job, or
+ * a test — not just from an HTTP request.
+ */
+public class TimetableGenerationService {
+
+    // Standard day structure assumed across the project: 7 periods/day, lunch at index 4.
+    // (Module 5 calendar config controls WHICH days of the week are working days;
+    // this controls the daily PERIOD structure, which is currently fixed project-wide.)
+    private static final int PERIODS_PER_DAY = 7;
+    private static final int LUNCH_PERIOD_INDEX = 4;
+
+    private final SubjectDao subjectDao = new SubjectDao();
+    private final FacultyDao facultyDao = new FacultyDao();
+    private final FacultySubjectDao facultySubjectDao = new FacultySubjectDao();
+    private final FacultyAvailabilityDao facultyAvailabilityDao = new FacultyAvailabilityDao();
+    private final FixedPeriodDao fixedPeriodDao = new FixedPeriodDao();
+    private final SectionDao sectionDao = new SectionDao();
+    private final TimetableVersionDao timetableVersionDao = new TimetableVersionDao();
+    private final TimetableSlotDao timetableSlotDao = new TimetableSlotDao();
+    private final ConflictReportDao conflictReportDao = new ConflictReportDao();
+
+    private final ConflictChecker conflictChecker = new ConflictChecker();
+    private final QualityScorer qualityScorer = new QualityScorer();
+
+    /**
+     * Generates a brand-new timetable for the given section, persists it as
+     * a new version, and returns that version's ID. This is the method the
+     * "Generate Timetable" button on the frontend ultimately calls.
+     */
+    public int generateAndSave(int sectionId, int calendarConfigId, List<Integer> subjectIdsToInclude,
+                                String versionName) throws SQLException {
+
+        Section section = sectionDao.findById(sectionId);
+        if (section == null) {
+            throw new IllegalArgumentException("Section with ID " + sectionId + " does not exist.");
+        }
+
+        SchedulingContext context = buildContext(sectionId, subjectIdsToInclude);
+        long seed = System.nanoTime();
+
+        TimetableEngine engine = new TimetableEngine(seed);
+        SchedulingResult result = engine.generate(context);
+
+        List<Subject> includedSubjects = context.getSubjects();
+        List<ConflictReport> conflicts = conflictChecker.checkConflicts(
+                result.getSlots(), includedSubjects, context.getFacultyMaxPerDay());
+
+        int score = qualityScorer.computeScore(
+                result.getSlots(), includedSubjects,
+                context.getTotalWorkingDays(), context.getPeriodsPerDay(), conflicts);
+
+        // Persist as a new version (Module 7: every generation is a fresh, immutable snapshot)
+        TimetableVersion version = new TimetableVersion();
+        version.setSectionId(sectionId);
+        version.setCalendarConfigId(calendarConfigId);
+        version.setVersionName(versionName == null || versionName.isBlank()
+                ? "Generated " + java.time.LocalDateTime.now().toString().substring(0, 16)
+                : versionName);
+        version.setQualityScore(score);
+        version.setGenerationSeed(seed);
+        version.setActive(true);
+
+        int newVersionId = timetableVersionDao.insert(version);
+
+        // Make this the active version for the section, deactivating any prior one.
+        timetableVersionDao.setActiveVersion(sectionId, newVersionId);
+
+        for (TimetableSlot slot : result.getSlots()) {
+            slot.setTimetableVersionId(newVersionId);
+        }
+        timetableSlotDao.insertBatch(newVersionId, result.getSlots());
+
+        for (ConflictReport conflict : conflicts) {
+            conflict.setTimetableVersionId(newVersionId);
+        }
+        if (!conflicts.isEmpty()) {
+            conflictReportDao.insertBatch(newVersionId, conflicts);
+        }
+
+        return newVersionId;
+    }
+
+    /**
+     * Re-runs generation for an EXISTING version's section/term/subject
+     * selection, producing a brand NEW version (never mutates the old one).
+     * This backs the "Regenerate" button when a user isn't happy with a result.
+     */
+    public int regenerate(int existingVersionId) throws SQLException {
+        TimetableVersion existing = timetableVersionDao.findById(existingVersionId);
+        if (existing == null) {
+            throw new IllegalArgumentException("Timetable version " + existingVersionId + " not found.");
+        }
+        List<TimetableSlot> existingSlots = timetableSlotDao.findByVersionId(existingVersionId);
+        List<Integer> subjectIds = existingSlots.stream()
+                .map(TimetableSlot::getSubjectId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+
+        return generateAndSave(existing.getSectionId(), existing.getCalendarConfigId(), subjectIds,
+                existing.getVersionName() + " (regenerated)");
+    }
+
+    /** Module 7 — Duplicate: copies an existing version's slots into a brand new version row, unchanged. */
+    public int duplicate(int existingVersionId, String newVersionName) throws SQLException {
+        TimetableVersion existing = timetableVersionDao.findById(existingVersionId);
+        if (existing == null) {
+            throw new IllegalArgumentException("Timetable version " + existingVersionId + " not found.");
+        }
+        List<TimetableSlot> existingSlots = timetableSlotDao.findByVersionId(existingVersionId);
+
+        TimetableVersion copy = new TimetableVersion();
+        copy.setSectionId(existing.getSectionId());
+        copy.setCalendarConfigId(existing.getCalendarConfigId());
+        copy.setVersionName(newVersionName == null || newVersionName.isBlank()
+                ? existing.getVersionName() + " (copy)"
+                : newVersionName);
+        copy.setQualityScore(existing.getQualityScore());
+        copy.setGenerationSeed(existing.getGenerationSeed());
+        copy.setActive(false); // duplicates start inactive — user explicitly loads them to make them current
+
+        int newVersionId = timetableVersionDao.insert(copy);
+
+        for (TimetableSlot slot : existingSlots) {
+            slot.setTimetableVersionId(newVersionId);
+        }
+        timetableSlotDao.insertBatch(newVersionId, existingSlots);
+
+        return newVersionId;
+    }
+
+    /**
+     * Assembles the full SchedulingContext the engine needs, pulling
+     * everything from the database. This is the "glue" method — it knows
+     * about every DAO, but the engine itself stays completely DB-agnostic.
+     */
+    private SchedulingContext buildContext(int sectionId, List<Integer> subjectIdsToInclude) throws SQLException {
+        SchedulingContext context = new SchedulingContext();
+        context.setSectionId(sectionId);
+        context.setTotalWorkingDays(5); // see README for how to change this; kept simple/explicit for clarity
+        context.setPeriodsPerDay(PERIODS_PER_DAY);
+        context.setLunchPeriodIndex(LUNCH_PERIOD_INDEX);
+
+        // Subjects: either a specific subset (Subject-only / Teacher-only modes use this) or everything.
+        List<Subject> allSubjects = subjectDao.findAll(); // already priority-sorted by the DAO
+        List<Subject> subjectsToSchedule = (subjectIdsToInclude == null || subjectIdsToInclude.isEmpty())
+                ? allSubjects
+                : allSubjects.stream().filter(s -> subjectIdsToInclude.contains(s.getSubjectId())).toList();
+        context.setSubjects(subjectsToSchedule);
+
+        // Qualified faculty per subject
+        Map<Integer, List<Integer>> facultyBySubject = new HashMap<>();
+        for (Subject subject : subjectsToSchedule) {
+            facultyBySubject.put(subject.getSubjectId(), facultySubjectDao.findFacultyIdsBySubjectId(subject.getSubjectId()));
+        }
+        context.setFacultyIdsBySubjectId(facultyBySubject);
+
+        // Max periods/day per faculty (only need this for faculty actually relevant to this run)
+        Set<Integer> relevantFacultyIds = new HashSet<>();
+        facultyBySubject.values().forEach(relevantFacultyIds::addAll);
+
+        Map<Integer, Integer> maxPerDay = new HashMap<>();
+        Map<Integer, Set<Integer>> blockedSlots = new HashMap<>();
+        Map<Integer, Set<Integer>> busyElsewhere = new HashMap<>();
+
+        for (int facultyId : relevantFacultyIds) {
+            Faculty faculty = facultyDao.findById(facultyId);
+            if (faculty != null) {
+                maxPerDay.put(facultyId, faculty.getMaxPeriodsPerDay());
+            }
+            blockedSlots.put(facultyId, facultyAvailabilityDao.findBlockedSlotKeys(facultyId));
+
+            // Faculty conflict prevention (Module 3): block out slots where this faculty
+            // member is ALREADY teaching some OTHER section's active timetable.
+            Set<Integer> busyKeys = new HashSet<>();
+            for (TimetableSlot slot : timetableSlotDao.findActiveSlotsByFacultyId(facultyId)) {
+                busyKeys.add(FacultyAvailabilityDao.encodeSlotKey(slot.getDayIndex(), slot.getPeriodIndex()));
+            }
+            busyElsewhere.put(facultyId, busyKeys);
+        }
+
+        context.setFacultyMaxPerDay(maxPerDay);
+        context.setFacultyBlockedSlots(blockedSlots);
+        context.setFacultyBusyElsewhere(busyElsewhere);
+
+        // Fixed/locked periods for this section (Module 4)
+        context.setFixedPeriods(fixedPeriodDao.findBySectionId(sectionId));
+
+        return context;
+    }
+}

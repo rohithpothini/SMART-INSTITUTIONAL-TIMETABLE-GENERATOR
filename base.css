@@ -1,0 +1,107 @@
+package com.smarttimetable.controller;
+
+import com.smarttimetable.dao.SubjectDao;
+import com.smarttimetable.model.Subject;
+import jakarta.servlet.annotation.WebServlet;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Subject CRUD endpoints. Kept deliberately thin and talking directly to
+ * SubjectDao rather than going through a dedicated SubjectService — plain
+ * CRUD with no extra business rules beyond what AcademicRulesService
+ * already covers (weekly limits / priority) doesn't need its own service
+ * layer; adding one here would just be an empty pass-through.
+ *
+ * Routes (relative to /api/subjects):
+ *   GET  ?action=list
+ *   GET  ?action=get&subjectId=3
+ *   POST action=add&name=...&code=...&isLab=true&weeklyPeriods=4&priority=3
+ *   POST action=update&subjectId=3&...
+ *   POST action=delete&subjectId=3
+ */
+@WebServlet(name = "SubjectServlet", urlPatterns = {"/api/subjects"})
+public class SubjectServlet extends BaseServlet {
+
+    private final SubjectDao subjectDao = new SubjectDao();
+
+    @Override
+    protected void doGet(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        String action = request.getParameter("action");
+        try {
+            if ("get".equals(action)) {
+                int subjectId = parseRequiredInt(request.getParameter("subjectId"), "subjectId");
+                Subject subject = subjectDao.findById(subjectId);
+                if (subject == null) {
+                    writeNotFound(response, "Subject " + subjectId + " not found.");
+                } else {
+                    writeSuccess(response, subjectToMap(subject));
+                }
+            } else {
+                List<Subject> subjects = subjectDao.findAll();
+                List<Object> result = new ArrayList<>();
+                for (Subject subject : subjects) {
+                    result.add(subjectToMap(subject));
+                }
+                writeSuccess(response, result);
+            }
+        } catch (Exception e) {
+            writeError(response, e);
+        }
+    }
+
+    @Override
+    protected void doPost(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        String action = request.getParameter("action");
+        try {
+            switch (action == null ? "" : action) {
+                case "add" -> {
+                    Subject subject = buildSubjectFromRequest(request);
+                    int newId = subjectDao.insert(subject);
+                    writeCreated(response, Map.of("subjectId", newId));
+                }
+                case "update" -> {
+                    Subject subject = buildSubjectFromRequest(request);
+                    subject.setSubjectId(parseRequiredInt(request.getParameter("subjectId"), "subjectId"));
+                    subjectDao.update(subject);
+                    writeSuccess(response, Map.of("updated", true));
+                }
+                case "delete" -> {
+                    int subjectId = parseRequiredInt(request.getParameter("subjectId"), "subjectId");
+                    subjectDao.delete(subjectId);
+                    writeSuccess(response, Map.of("deleted", true));
+                }
+                default -> writeError(response, new IllegalArgumentException("Unknown action: " + action));
+            }
+        } catch (Exception e) {
+            writeError(response, e);
+        }
+    }
+
+    private Subject buildSubjectFromRequest(HttpServletRequest request) {
+        Subject subject = new Subject();
+        subject.setSubjectName(request.getParameter("name"));
+        subject.setSubjectCode(request.getParameter("code"));
+        subject.setLab("true".equalsIgnoreCase(request.getParameter("isLab")));
+        subject.setWeeklyPeriods(parseOptionalInt(request.getParameter("weeklyPeriods"), 3));
+        subject.setPriorityLevel(parseOptionalInt(request.getParameter("priority"), 0));
+        return subject;
+    }
+
+    private Map<String, Object> subjectToMap(Subject subject) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("subjectId", subject.getSubjectId());
+        map.put("subjectName", subject.getSubjectName());
+        map.put("subjectCode", subject.getSubjectCode());
+        map.put("isLab", subject.isLab());
+        map.put("weeklyPeriods", subject.getWeeklyPeriods());
+        map.put("priorityLevel", subject.getPriorityLevel());
+        return map;
+    }
+}

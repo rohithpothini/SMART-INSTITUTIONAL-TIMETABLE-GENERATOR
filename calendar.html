@@ -1,0 +1,107 @@
+package com.smarttimetable.service;
+
+import com.smarttimetable.dao.*;
+import com.smarttimetable.engine.ConflictChecker;
+import com.smarttimetable.model.*;
+
+import java.sql.SQLException;
+import java.util.*;
+
+/**
+ * Module 6 — Analytics: teacher workload charts, subject distribution,
+ * conflict reports, and timetable quality score retrieval for display.
+ *
+ * This service mostly READS already-generated/persisted data and reshapes
+ * it for charts — it does not regenerate anything. Conflict checking is the
+ * one exception: we re-run ConflictChecker live so the analytics page
+ * always reflects the CURRENT state of the slots, including any manual
+ * edits a user made after generation.
+ */
+public class AnalyticsService {
+
+    private final TimetableSlotDao timetableSlotDao = new TimetableSlotDao();
+    private final TimetableVersionDao timetableVersionDao = new TimetableVersionDao();
+    private final SubjectDao subjectDao = new SubjectDao();
+    private final FacultyDao facultyDao = new FacultyDao();
+    private final ConflictReportDao conflictReportDao = new ConflictReportDao();
+    private final ConflictChecker conflictChecker = new ConflictChecker();
+
+    /** Module 6 — Teacher workload chart data: periods/week per faculty member, for one timetable version. */
+    public Map<String, Integer> getFacultyWorkloadDistribution(int timetableVersionId) throws SQLException {
+        List<TimetableSlot> slots = timetableSlotDao.findByVersionId(timetableVersionId);
+        Map<String, Integer> distribution = new LinkedHashMap<>();
+
+        for (TimetableSlot slot : slots) {
+            if (slot.getFacultyId() == null) {
+                continue;
+            }
+            String label = slot.getFacultyName() != null ? slot.getFacultyName() : ("Faculty #" + slot.getFacultyId());
+            distribution.merge(label, 1, Integer::sum);
+        }
+        return distribution;
+    }
+
+    /** Module 6 — Subject distribution chart data: how many periods/week each subject actually got. */
+    public Map<String, Integer> getSubjectDistribution(int timetableVersionId) throws SQLException {
+        List<TimetableSlot> slots = timetableSlotDao.findByVersionId(timetableVersionId);
+        Map<String, Integer> distribution = new LinkedHashMap<>();
+
+        for (TimetableSlot slot : slots) {
+            if (slot.getSubjectId() == null) {
+                continue;
+            }
+            String label = slot.getSubjectName() != null ? slot.getSubjectName() : ("Subject #" + slot.getSubjectId());
+            distribution.merge(label, 1, Integer::sum);
+        }
+        return distribution;
+    }
+
+    /** Module 6 — Conflict reports, freshly recomputed against the CURRENT slot data (catches manual-edit conflicts too). */
+    public List<ConflictReport> getConflictReport(int timetableVersionId) throws SQLException {
+        List<TimetableSlot> slots = timetableSlotDao.findByVersionId(timetableVersionId);
+        List<Subject> allSubjects = subjectDao.findAll();
+
+        Map<Integer, Integer> facultyMaxPerDay = new HashMap<>();
+        for (Faculty faculty : facultyDao.findAll()) {
+            facultyMaxPerDay.put(faculty.getFacultyId(), faculty.getMaxPeriodsPerDay());
+        }
+
+        List<ConflictReport> freshConflicts = conflictChecker.checkConflicts(slots, allSubjects, facultyMaxPerDay);
+
+        // Persist the freshly computed conflicts so they're available for "Export analytics" without recomputation.
+        if (!freshConflicts.isEmpty()) {
+            for (ConflictReport conflict : freshConflicts) {
+                conflict.setTimetableVersionId(timetableVersionId);
+            }
+            conflictReportDao.insertBatch(timetableVersionId, freshConflicts);
+        }
+        return freshConflicts;
+    }
+
+    /** Module 6 — Timetable quality score retrieval: just reads back what was computed and stored at generation time. */
+    public int getQualityScore(int timetableVersionId) throws SQLException {
+        TimetableVersion version = timetableVersionDao.findById(timetableVersionId);
+        return version == null ? 0 : version.getQualityScore();
+    }
+
+    /**
+     * Bundles everything the Analytics page needs in one call, so the
+     * frontend doesn't have to fire off four separate requests.
+     */
+    public AnalyticsSnapshot getFullSnapshot(int timetableVersionId) throws SQLException {
+        AnalyticsSnapshot snapshot = new AnalyticsSnapshot();
+        snapshot.facultyWorkload = getFacultyWorkloadDistribution(timetableVersionId);
+        snapshot.subjectDistribution = getSubjectDistribution(timetableVersionId);
+        snapshot.conflicts = getConflictReport(timetableVersionId);
+        snapshot.qualityScore = getQualityScore(timetableVersionId);
+        return snapshot;
+    }
+
+    /** Plain data holder for getFullSnapshot() — simple enough not to need its own model file. */
+    public static class AnalyticsSnapshot {
+        public Map<String, Integer> facultyWorkload;
+        public Map<String, Integer> subjectDistribution;
+        public List<ConflictReport> conflicts;
+        public int qualityScore;
+    }
+}

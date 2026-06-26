@@ -1,0 +1,145 @@
+package com.smarttimetable.controller;
+
+import com.smarttimetable.model.FixedPeriod;
+import com.smarttimetable.model.Section;
+import com.smarttimetable.service.AcademicRulesService;
+import jakarta.servlet.annotation.WebServlet;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Module 4 — Academic Rules endpoints: classes, sections, subject weekly
+ * limits/priority, and fixed periods.
+ *
+ * Routes (relative to /api/academicRules):
+ *   GET  ?resource=classes
+ *   GET  ?resource=sections
+ *   GET  ?resource=fixedPeriods&sectionId=1
+ *   POST action=addClass&className=...
+ *   POST action=addSection&classId=1&sectionName=A&studentCount=60
+ *   POST action=deleteSection&sectionId=1
+ *   POST action=setSubjectRule&subjectId=3&weeklyPeriods=4&priority=5
+ *   POST action=addFixedPeriod&sectionId=1&day=0&period=0&label=Assembly&subjectId=&facultyId=
+ *   POST action=removeFixedPeriod&fixedPeriodId=2
+ */
+@WebServlet(name = "AcademicRulesServlet", urlPatterns = {"/api/academicRules"})
+public class AcademicRulesServlet extends BaseServlet {
+
+    private final AcademicRulesService academicRulesService = new AcademicRulesService();
+
+    @Override
+    protected void doGet(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        String resource = request.getParameter("resource");
+        try {
+            switch (resource == null ? "" : resource) {
+                case "sections" -> {
+                    List<Section> sections = academicRulesService.getAllSections();
+                    List<Object> result = new ArrayList<>();
+                    for (Section section : sections) {
+                        Map<String, Object> map = new LinkedHashMap<>();
+                        map.put("sectionId", section.getSectionId());
+                        map.put("classId", section.getClassId());
+                        map.put("className", section.getClassName());
+                        map.put("sectionName", section.getSectionName());
+                        map.put("studentCount", section.getStudentCount());
+                        map.put("displayLabel", section.getDisplayLabel());
+                        result.add(map);
+                    }
+                    writeSuccess(response, result);
+                }
+                case "fixedPeriods" -> {
+                    int sectionId = parseRequiredInt(request.getParameter("sectionId"), "sectionId");
+                    List<FixedPeriod> fixedPeriods = academicRulesService.getFixedPeriodsForSection(sectionId);
+                    List<Object> result = new ArrayList<>();
+                    for (FixedPeriod fixedPeriod : fixedPeriods) {
+                        Map<String, Object> map = new LinkedHashMap<>();
+                        map.put("fixedPeriodId", fixedPeriod.getFixedPeriodId());
+                        map.put("dayIndex", fixedPeriod.getDayIndex());
+                        map.put("periodIndex", fixedPeriod.getPeriodIndex());
+                        map.put("subjectId", fixedPeriod.getSubjectId());
+                        map.put("facultyId", fixedPeriod.getFacultyId());
+                        map.put("label", fixedPeriod.getLabel());
+                        result.add(map);
+                    }
+                    writeSuccess(response, result);
+                }
+                default -> { // "classes" or unspecified
+                    List<String[]> classes = academicRulesService.getAllClasses();
+                    List<Object> result = new ArrayList<>();
+                    for (String[] row : classes) {
+                        Map<String, Object> map = new LinkedHashMap<>();
+                        map.put("classId", Integer.parseInt(row[0]));
+                        map.put("className", row[1]);
+                        result.add(map);
+                    }
+                    writeSuccess(response, result);
+                }
+            }
+        } catch (Exception e) {
+            writeError(response, e);
+        }
+    }
+
+    @Override
+    protected void doPost(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        String action = request.getParameter("action");
+        try {
+            switch (action == null ? "" : action) {
+                case "addClass" -> {
+                    int classId = academicRulesService.createClass(request.getParameter("className"));
+                    writeCreated(response, Map.of("classId", classId));
+                }
+                case "addSection" -> {
+                    Section section = new Section();
+                    section.setClassId(parseRequiredInt(request.getParameter("classId"), "classId"));
+                    section.setSectionName(request.getParameter("sectionName"));
+                    section.setStudentCount(parseOptionalInt(request.getParameter("studentCount"), 0));
+                    int sectionId = academicRulesService.createSection(section);
+                    writeCreated(response, Map.of("sectionId", sectionId));
+                }
+                case "deleteSection" -> {
+                    int sectionId = parseRequiredInt(request.getParameter("sectionId"), "sectionId");
+                    academicRulesService.deleteSection(sectionId);
+                    writeSuccess(response, Map.of("deleted", true));
+                }
+                case "setSubjectRule" -> {
+                    int subjectId = parseRequiredInt(request.getParameter("subjectId"), "subjectId");
+                    int weeklyPeriods = parseRequiredInt(request.getParameter("weeklyPeriods"), "weeklyPeriods");
+                    int priority = parseOptionalInt(request.getParameter("priority"), 0);
+                    academicRulesService.setSubjectWeeklyLimitAndPriority(subjectId, weeklyPeriods, priority);
+                    writeSuccess(response, Map.of("updated", true));
+                }
+                case "addFixedPeriod" -> {
+                    FixedPeriod fixedPeriod = new FixedPeriod();
+                    fixedPeriod.setSectionId(parseRequiredInt(request.getParameter("sectionId"), "sectionId"));
+                    fixedPeriod.setDayIndex(parseRequiredInt(request.getParameter("day"), "day"));
+                    fixedPeriod.setPeriodIndex(parseRequiredInt(request.getParameter("period"), "period"));
+                    fixedPeriod.setLabel(request.getParameter("label"));
+
+                    String subjectIdRaw = request.getParameter("subjectId");
+                    fixedPeriod.setSubjectId(subjectIdRaw == null || subjectIdRaw.isBlank() ? null : Integer.parseInt(subjectIdRaw));
+
+                    String facultyIdRaw = request.getParameter("facultyId");
+                    fixedPeriod.setFacultyId(facultyIdRaw == null || facultyIdRaw.isBlank() ? null : Integer.parseInt(facultyIdRaw));
+
+                    int fixedPeriodId = academicRulesService.addFixedPeriod(fixedPeriod);
+                    writeCreated(response, Map.of("fixedPeriodId", fixedPeriodId));
+                }
+                case "removeFixedPeriod" -> {
+                    int fixedPeriodId = parseRequiredInt(request.getParameter("fixedPeriodId"), "fixedPeriodId");
+                    academicRulesService.removeFixedPeriod(fixedPeriodId);
+                    writeSuccess(response, Map.of("deleted", true));
+                }
+                default -> writeError(response, new IllegalArgumentException("Unknown action: " + action));
+            }
+        } catch (Exception e) {
+            writeError(response, e);
+        }
+    }
+}

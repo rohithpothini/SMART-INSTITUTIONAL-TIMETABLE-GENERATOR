@@ -1,0 +1,144 @@
+package com.smarttimetable.controller;
+
+import com.smarttimetable.model.CalendarConfig;
+import com.smarttimetable.model.CalendarException;
+import com.smarttimetable.service.CalendarService;
+import jakarta.servlet.annotation.WebServlet;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+
+import java.io.IOException;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Module 5 — Calendar System endpoints: terms (semester planner), holidays
+ * / special class dates, and the computed academic calendar view.
+ *
+ * Routes (relative to /api/calendar):
+ *   GET  ?action=terms
+ *   GET  ?action=term&calendarConfigId=1
+ *   GET  ?action=exceptions&calendarConfigId=1
+ *   GET  ?action=classDays&calendarConfigId=1        -> Module 5 "academic calendar view"
+ *   POST action=addTerm&termName=...&startDate=2026-06-01&endDate=2026-10-31&workingDays=0,1,2,3,4
+ *   POST action=addException&calendarConfigId=1&date=2026-08-15&type=HOLIDAY&note=Independence+Day
+ *   POST action=removeException&calendarExceptionId=3
+ */
+@WebServlet(name = "CalendarServlet", urlPatterns = {"/api/calendar"})
+public class CalendarServlet extends BaseServlet {
+
+    private final CalendarService calendarService = new CalendarService();
+
+    @Override
+    protected void doGet(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        String action = request.getParameter("action");
+        try {
+            switch (action == null ? "" : action) {
+                case "term" -> {
+                    int calendarConfigId = parseRequiredInt(request.getParameter("calendarConfigId"), "calendarConfigId");
+                    CalendarConfig config = calendarService.getTermById(calendarConfigId);
+                    if (config == null) {
+                        writeNotFound(response, "Calendar config " + calendarConfigId + " not found.");
+                    } else {
+                        writeSuccess(response, configToMap(config));
+                    }
+                }
+                case "exceptions" -> {
+                    int calendarConfigId = parseRequiredInt(request.getParameter("calendarConfigId"), "calendarConfigId");
+                    List<CalendarException> exceptions = calendarService.getExceptionsForTerm(calendarConfigId);
+                    List<Object> result = new ArrayList<>();
+                    for (CalendarException exception : exceptions) {
+                        result.add(exceptionToMap(exception));
+                    }
+                    writeSuccess(response, result);
+                }
+                case "classDays" -> {
+                    int calendarConfigId = parseRequiredInt(request.getParameter("calendarConfigId"), "calendarConfigId");
+                    List<LocalDate> classDays = calendarService.computeClassDays(calendarConfigId);
+                    List<Object> result = new ArrayList<>();
+                    for (LocalDate date : classDays) {
+                        result.add(date.toString());
+                    }
+                    writeSuccess(response, result);
+                }
+                default -> { // "terms" or unspecified
+                    List<CalendarConfig> terms = calendarService.getAllTerms();
+                    List<Object> result = new ArrayList<>();
+                    for (CalendarConfig config : terms) {
+                        result.add(configToMap(config));
+                    }
+                    writeSuccess(response, result);
+                }
+            }
+        } catch (Exception e) {
+            writeError(response, e);
+        }
+    }
+
+    @Override
+    protected void doPost(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        String action = request.getParameter("action");
+        try {
+            switch (action == null ? "" : action) {
+                case "addTerm" -> {
+                    CalendarConfig config = new CalendarConfig();
+                    config.setTermName(request.getParameter("termName"));
+                    config.setStartDate(request.getParameter("startDate"));
+                    config.setEndDate(request.getParameter("endDate"));
+                    config.setWorkingDaysCsv(request.getParameter("workingDays"));
+                    int newId = calendarService.createTerm(config);
+                    writeCreated(response, Map.of("calendarConfigId", newId));
+                }
+                case "updateTerm" -> {
+                    CalendarConfig config = new CalendarConfig();
+                    config.setCalendarConfigId(parseRequiredInt(request.getParameter("calendarConfigId"), "calendarConfigId"));
+                    config.setTermName(request.getParameter("termName"));
+                    config.setStartDate(request.getParameter("startDate"));
+                    config.setEndDate(request.getParameter("endDate"));
+                    config.setWorkingDaysCsv(request.getParameter("workingDays"));
+                    calendarService.updateTerm(config);
+                    writeSuccess(response, Map.of("updated", true));
+                }
+                case "addException" -> {
+                    int calendarConfigId = parseRequiredInt(request.getParameter("calendarConfigId"), "calendarConfigId");
+                    CalendarException exception = new CalendarException();
+                    exception.setExceptionDate(request.getParameter("date"));
+                    exception.setExceptionType(CalendarException.ExceptionType.valueOf(request.getParameter("type")));
+                    exception.setNote(request.getParameter("note"));
+                    int newId = calendarService.addException(calendarConfigId, exception);
+                    writeCreated(response, Map.of("calendarExceptionId", newId));
+                }
+                case "removeException" -> {
+                    int calendarExceptionId = parseRequiredInt(request.getParameter("calendarExceptionId"), "calendarExceptionId");
+                    calendarService.removeException(calendarExceptionId);
+                    writeSuccess(response, Map.of("deleted", true));
+                }
+                default -> writeError(response, new IllegalArgumentException("Unknown action: " + action));
+            }
+        } catch (Exception e) {
+            writeError(response, e);
+        }
+    }
+
+    private Map<String, Object> configToMap(CalendarConfig config) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("calendarConfigId", config.getCalendarConfigId());
+        map.put("termName", config.getTermName());
+        map.put("startDate", config.getStartDate());
+        map.put("endDate", config.getEndDate());
+        map.put("workingDays", config.getWorkingDaysAsList());
+        return map;
+    }
+
+    private Map<String, Object> exceptionToMap(CalendarException exception) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("calendarExceptionId", exception.getCalendarExceptionId());
+        map.put("date", exception.getExceptionDate());
+        map.put("type", exception.getExceptionType().name());
+        map.put("note", exception.getNote());
+        return map;
+    }
+}

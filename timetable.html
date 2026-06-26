@@ -1,0 +1,142 @@
+package com.smarttimetable.service;
+
+import com.smarttimetable.dao.FacultyAvailabilityDao;
+import com.smarttimetable.dao.FacultyDao;
+import com.smarttimetable.dao.FacultySubjectDao;
+import com.smarttimetable.dao.TimetableSlotDao;
+import com.smarttimetable.model.Faculty;
+import com.smarttimetable.model.Subject;
+import com.smarttimetable.model.TimetableSlot;
+
+import java.sql.SQLException;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Module 3 — Faculty Management business logic.
+ *
+ * This is the layer that sits BETWEEN the servlets and the DAOs: servlets
+ * never call FacultyDao directly for anything beyond a trivial pass-through,
+ * because validation rules (a faculty member's max-periods can't be
+ * negative, a faculty member can't be deleted while actively scheduled,
+ * etc.) belong here, not scattered across multiple controllers.
+ */
+public class FacultyService {
+
+    private final FacultyDao facultyDao = new FacultyDao();
+    private final FacultySubjectDao facultySubjectDao = new FacultySubjectDao();
+    private final FacultyAvailabilityDao facultyAvailabilityDao = new FacultyAvailabilityDao();
+    private final TimetableSlotDao timetableSlotDao = new TimetableSlotDao();
+
+    /**
+     * Adds a new faculty member along with their initial subject
+     * qualifications in one call, so the servlet layer doesn't need to
+     * orchestrate two separate DAO calls itself.
+     */
+    public int addFaculty(Faculty faculty, List<Integer> qualifiedSubjectIds) throws SQLException {
+        validateFaculty(faculty);
+
+        int newFacultyId = facultyDao.insert(faculty);
+        for (int subjectId : qualifiedSubjectIds) {
+            facultySubjectDao.assignSubjectToFaculty(newFacultyId, subjectId);
+        }
+        return newFacultyId;
+    }
+
+    public void updateFaculty(Faculty faculty) throws SQLException {
+        validateFaculty(faculty);
+        facultyDao.update(faculty);
+    }
+
+    /**
+     * Deletes a faculty member. We deliberately do NOT block deletion even
+     * if they're scheduled somewhere — the DB's ON DELETE SET NULL on
+     * timetable_slot.faculty_id means existing timetables simply show that
+     * slot's faculty as unassigned afterward, which is safer than silently
+     * blocking a legitimate admin action like "this teacher resigned".
+     */
+    public void deleteFaculty(int facultyId) throws SQLException {
+        facultyDao.delete(facultyId);
+    }
+
+    public List<Faculty> getAllFaculty() throws SQLException {
+        List<Faculty> facultyList = facultyDao.findAll();
+        // Attach each faculty member's qualified subjects so the UI can render them without N extra round trips from the frontend.
+        for (Faculty faculty : facultyList) {
+            faculty.setSubjectsTaught(facultySubjectDao.findSubjectsByFacultyId(faculty.getFacultyId()));
+        }
+        return facultyList;
+    }
+
+    public Faculty getFacultyById(int facultyId) throws SQLException {
+        Faculty faculty = facultyDao.findById(facultyId);
+        if (faculty != null) {
+            faculty.setSubjectsTaught(facultySubjectDao.findSubjectsByFacultyId(facultyId));
+        }
+        return faculty;
+    }
+
+    public void blockAvailability(int facultyId, int dayIndex, int periodIndex) throws SQLException {
+        facultyAvailabilityDao.blockSlot(facultyId, dayIndex, periodIndex);
+    }
+
+    public void unblockAvailability(int facultyId, int dayIndex, int periodIndex) throws SQLException {
+        facultyAvailabilityDao.unblockSlot(facultyId, dayIndex, periodIndex);
+    }
+
+    /**
+     * Module 3 — Faculty workload analytics: for one faculty member, how
+     * many periods/week are they currently assigned to ACROSS every active
+     * timetable, and what percentage of their max capacity does that use?
+     */
+    public FacultyWorkloadSummary getWorkloadSummary(int facultyId) throws SQLException {
+        Faculty faculty = facultyDao.findById(facultyId);
+        if (faculty == null) {
+            return null;
+        }
+
+        List<TimetableSlot> assignedSlots = timetableSlotDao.findActiveSlotsByFacultyId(facultyId);
+
+        Map<Integer, Integer> periodsPerDay = new HashMap<>();
+        for (TimetableSlot slot : assignedSlots) {
+            periodsPerDay.merge(slot.getDayIndex(), 1, Integer::sum);
+        }
+
+        int totalPeriodsThisWeek = assignedSlots.size();
+        double utilizationPercent = faculty.getMaxPeriodsPerWeek() == 0
+                ? 0
+                : Math.min(100.0, (totalPeriodsThisWeek * 100.0) / faculty.getMaxPeriodsPerWeek());
+
+        FacultyWorkloadSummary summary = new FacultyWorkloadSummary();
+        summary.facultyId = facultyId;
+        summary.facultyName = faculty.getFacultyName();
+        summary.totalPeriodsThisWeek = totalPeriodsThisWeek;
+        summary.maxPeriodsPerWeek = faculty.getMaxPeriodsPerWeek();
+        summary.utilizationPercent = utilizationPercent;
+        summary.periodsPerDay = periodsPerDay;
+        return summary;
+    }
+
+    private void validateFaculty(Faculty faculty) {
+        if (faculty.getFacultyName() == null || faculty.getFacultyName().isBlank()) {
+            throw new IllegalArgumentException("Faculty name cannot be empty.");
+        }
+        if (faculty.getMaxPeriodsPerDay() <= 0) {
+            throw new IllegalArgumentException("Max periods per day must be greater than zero.");
+        }
+        if (faculty.getMaxPeriodsPerWeek() < faculty.getMaxPeriodsPerDay()) {
+            throw new IllegalArgumentException("Max periods per week cannot be less than max periods per day.");
+        }
+    }
+
+    /** Plain data holder returned by getWorkloadSummary() — simple enough that a dedicated model class would be overkill. */
+    public static class FacultyWorkloadSummary {
+        public int facultyId;
+        public String facultyName;
+        public int totalPeriodsThisWeek;
+        public int maxPeriodsPerWeek;
+        public double utilizationPercent;
+        public Map<Integer, Integer> periodsPerDay;
+    }
+}

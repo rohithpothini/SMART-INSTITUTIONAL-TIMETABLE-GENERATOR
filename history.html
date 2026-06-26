@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    Deployment descriptor for Tomcat.
+
+    Most routing in this project happens via the @WebServlet annotations on
+    each servlet class (see com.smarttimetable.controller.*) — that's the
+    modern, preferred way to register servlets and is why this file is
+    fairly empty. web.xml is still included because:
+      1. It defines welcome-file behaviour (which page loads at "/")
+      2. It's the conventional place to configure session timeout and
+         error pages, which a "real" deployed app should have
+      3. Some older Tomcat versions / IDE project templates still expect
+         a web.xml to exist (even a minimal one) to recognize this as a
+         valid web application — see README Setup Guide.
+-->
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="https://jakarta.ee/xml/ns/jakartaee https://jakarta.ee/xml/ns/jakartaee/web-app_6_0.xsd"
+         version="6.0">
+
+    <display-name>Smart Institutional Timetable Generator V2</display-name>
+
+    <welcome-file-list>
+        <welcome-file>dashboard.html</welcome-file>
+    </welcome-file-list>
+
+    <session-config>
+        <session-timeout>30</session-timeout> <!-- minutes -->
+    </session-config>
+
+    <error-page>
+        <error-code>404</error-code>
+        <location>/dashboard.html</location>
+    </error-page>
+
+</web-app>

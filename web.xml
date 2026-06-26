@@ -1,0 +1,85 @@
+package com.smarttimetable.service;
+
+import com.smarttimetable.dao.ClassDao;
+import com.smarttimetable.dao.FixedPeriodDao;
+import com.smarttimetable.dao.SectionDao;
+import com.smarttimetable.dao.SubjectDao;
+import com.smarttimetable.model.FixedPeriod;
+import com.smarttimetable.model.Section;
+import com.smarttimetable.model.Subject;
+
+import java.sql.SQLException;
+import java.util.List;
+
+/**
+ * Module 4 — Academic Rules business logic: multiple classes/sections,
+ * subject weekly limits, priority subjects, and fixed/locked periods.
+ *
+ * Lab-period-occupies-2-slots and lunch-break-lock are NOT handled here —
+ * those are structural rules baked directly into TimetableEngine, because
+ * they apply unconditionally to every generation run rather than being
+ * configurable data a user manages through a UI.
+ */
+public class AcademicRulesService {
+
+    private final ClassDao classDao = new ClassDao();
+    private final SectionDao sectionDao = new SectionDao();
+    private final SubjectDao subjectDao = new SubjectDao();
+    private final FixedPeriodDao fixedPeriodDao = new FixedPeriodDao();
+
+    public int createClass(String className) throws SQLException {
+        if (className == null || className.isBlank()) {
+            throw new IllegalArgumentException("Class name cannot be empty.");
+        }
+        return classDao.insert(className);
+    }
+
+    public List<String[]> getAllClasses() throws SQLException {
+        return classDao.findAll();
+    }
+
+    public int createSection(Section section) throws SQLException {
+        if (section.getSectionName() == null || section.getSectionName().isBlank()) {
+            throw new IllegalArgumentException("Section name cannot be empty.");
+        }
+        return sectionDao.insert(section);
+    }
+
+    public List<Section> getAllSections() throws SQLException {
+        return sectionDao.findAll();
+    }
+
+    public void deleteSection(int sectionId) throws SQLException {
+        sectionDao.delete(sectionId);
+    }
+
+    /** Updates a subject's weekly period limit and priority level — the two Module 4 "rules" attached directly to a Subject. */
+    public void setSubjectWeeklyLimitAndPriority(int subjectId, int weeklyPeriods, int priorityLevel) throws SQLException {
+        if (weeklyPeriods <= 0) {
+            throw new IllegalArgumentException("Weekly periods must be greater than zero.");
+        }
+        Subject subject = subjectDao.findById(subjectId);
+        if (subject == null) {
+            throw new IllegalArgumentException("Subject " + subjectId + " not found.");
+        }
+        subject.setWeeklyPeriods(weeklyPeriods);
+        subject.setPriorityLevel(priorityLevel);
+        subjectDao.update(subject);
+    }
+
+    /** Module 4 — Fixed periods: pin a slot so the engine will never touch it. */
+    public int addFixedPeriod(FixedPeriod fixedPeriod) throws SQLException {
+        if (fixedPeriod.getDayIndex() < 0 || fixedPeriod.getPeriodIndex() < 0) {
+            throw new IllegalArgumentException("Day index and period index must be non-negative.");
+        }
+        return fixedPeriodDao.insert(fixedPeriod);
+    }
+
+    public void removeFixedPeriod(int fixedPeriodId) throws SQLException {
+        fixedPeriodDao.delete(fixedPeriodId);
+    }
+
+    public List<FixedPeriod> getFixedPeriodsForSection(int sectionId) throws SQLException {
+        return fixedPeriodDao.findBySectionId(sectionId);
+    }
+}

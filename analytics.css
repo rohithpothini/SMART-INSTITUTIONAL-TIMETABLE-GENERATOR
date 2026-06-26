@@ -1,0 +1,90 @@
+package com.smarttimetable.controller;
+
+import com.smarttimetable.util.JsonWriter;
+import jakarta.servlet.http.HttpServletResponse;
+
+import java.io.IOException;
+import java.io.PrintWriter;
+import java.sql.SQLException;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * Common helpers shared by every Servlet controller in this project.
+ *
+ * Every controller method follows the same shape: do some work via a
+ * Service, then either writeSuccess(...) or writeError(...). Centralizing
+ * that here means individual servlets stay focused on "what" to do, not
+ * "how to format an HTTP response" — that's boilerplate, and boilerplate
+ * duplicated across 8 servlets is exactly the kind of thing a senior
+ * engineer factors out.
+ */
+public abstract class BaseServlet extends jakarta.servlet.http.HttpServlet {
+
+    protected void writeSuccess(HttpServletResponse response, Object data) throws IOException {
+        writeJson(response, HttpServletResponse.SC_OK, data);
+    }
+
+    protected void writeCreated(HttpServletResponse response, Object data) throws IOException {
+        writeJson(response, HttpServletResponse.SC_CREATED, data);
+    }
+
+    /** Maps common exception types to sensible HTTP status codes instead of always returning 500. */
+    protected void writeError(HttpServletResponse response, Exception exception) throws IOException {
+        int statusCode;
+        if (exception instanceof IllegalArgumentException) {
+            statusCode = HttpServletResponse.SC_BAD_REQUEST; // validation failures from the Service layer
+        } else if (exception instanceof SQLException) {
+            statusCode = HttpServletResponse.SC_INTERNAL_SERVER_ERROR; // DB-level problems
+        } else {
+            statusCode = HttpServletResponse.SC_INTERNAL_SERVER_ERROR;
+        }
+
+        Map<String, Object> errorBody = new LinkedHashMap<>();
+        errorBody.put("error", true);
+        errorBody.put("message", exception.getMessage() != null ? exception.getMessage() : exception.getClass().getSimpleName());
+
+        writeJson(response, statusCode, errorBody);
+    }
+
+    protected void writeNotFound(HttpServletResponse response, String message) throws IOException {
+        Map<String, Object> errorBody = new LinkedHashMap<>();
+        errorBody.put("error", true);
+        errorBody.put("message", message);
+        writeJson(response, HttpServletResponse.SC_NOT_FOUND, errorBody);
+    }
+
+    private void writeJson(HttpServletResponse response, int statusCode, Object data) throws IOException {
+        response.setStatus(statusCode);
+        response.setContentType("application/json");
+        response.setCharacterEncoding("UTF-8");
+
+        try (PrintWriter writer = response.getWriter()) {
+            writer.write(JsonWriter.toJson(data));
+        }
+    }
+
+    /** Parses a required integer path/query parameter, throwing a clean IllegalArgumentException (-> 400) instead of an ugly NumberFormatException. */
+    protected int parseRequiredInt(String rawValue, String parameterName) {
+        if (rawValue == null || rawValue.isBlank()) {
+            throw new IllegalArgumentException("Missing required parameter: " + parameterName);
+        }
+        try {
+            return Integer.parseInt(rawValue.trim());
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("Parameter '" + parameterName + "' must be a valid integer.");
+        }
+    }
+
+    /** Parses an optional integer parameter, returning a default if absent — avoids repeating null-checks in every servlet. */
+    protected int parseOptionalInt(String rawValue, int defaultValue) {
+        if (rawValue == null || rawValue.isBlank()) {
+            return defaultValue;
+        }
+        try {
+            return Integer.parseInt(rawValue.trim());
+        } catch (NumberFormatException e) {
+            return defaultValue;
+        }
+    }
+}

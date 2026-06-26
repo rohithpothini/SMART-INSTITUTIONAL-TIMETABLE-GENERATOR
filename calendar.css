@@ -1,0 +1,168 @@
+package com.smarttimetable.controller;
+
+import com.smarttimetable.model.TimetableSlot;
+import com.smarttimetable.model.TimetableVersion;
+import com.smarttimetable.service.PersistenceService;
+import com.smarttimetable.service.TimetableGenerationService;
+import jakarta.servlet.annotation.WebServlet;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Module 2 (Timetable Engine) + Module 7 (Persistence) endpoints.
+ *
+ * Routes (relative to /api/timetable):
+ *   GET  ?action=active&sectionId=1                 -> the section's current active version + its slots
+ *   GET  ?action=history&sectionId=1                 -> every version ever generated for this section
+ *   GET  ?action=slots&versionId=7                    -> just the slot grid for one version
+ *   POST action=generate&sectionId=1&calendarConfigId=1&subjectIds=1,2,3&versionName=Draft1
+ *   POST action=regenerate&versionId=7
+ *   POST action=duplicate&versionId=7&newVersionName=Backup
+ *   POST action=load&sectionId=1&versionId=7
+ *   POST action=delete&versionId=7
+ */
+@WebServlet(name = "TimetableServlet", urlPatterns = {"/api/timetable"})
+public class TimetableServlet extends BaseServlet {
+
+    private final TimetableGenerationService generationService = new TimetableGenerationService();
+    private final PersistenceService persistenceService = new PersistenceService();
+
+    @Override
+    protected void doGet(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        String action = request.getParameter("action");
+        try {
+            switch (action == null ? "" : action) {
+                case "history" -> {
+                    int sectionId = parseRequiredInt(request.getParameter("sectionId"), "sectionId");
+                    List<TimetableVersion> history = persistenceService.getHistoryForSection(sectionId);
+                    List<Object> result = new ArrayList<>();
+                    for (TimetableVersion version : history) {
+                        result.add(versionToMap(version));
+                    }
+                    writeSuccess(response, result);
+                }
+                case "slots" -> {
+                    int versionId = parseRequiredInt(request.getParameter("versionId"), "versionId");
+                    writeSuccess(response, slotsToList(persistenceService.getSlotsForVersion(versionId)));
+                }
+                default -> { // "active" or unspecified
+                    int sectionId = parseRequiredInt(request.getParameter("sectionId"), "sectionId");
+                    TimetableVersion active = persistenceService.getActiveVersionForSection(sectionId);
+                    if (active == null) {
+                        writeSuccess(response, Map.of("hasActiveVersion", false));
+                        return;
+                    }
+                    List<TimetableSlot> slots = persistenceService.getSlotsForVersion(active.getTimetableVersionId());
+
+                    Map<String, Object> body = new LinkedHashMap<>();
+                    body.put("hasActiveVersion", true);
+                    body.put("version", versionToMap(active));
+                    body.put("slots", slotsToList(slots));
+                    writeSuccess(response, body);
+                }
+            }
+        } catch (Exception e) {
+            writeError(response, e);
+        }
+    }
+
+    @Override
+    protected void doPost(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        String action = request.getParameter("action");
+        try {
+            switch (action == null ? "" : action) {
+                case "generate" -> {
+                    int sectionId = parseRequiredInt(request.getParameter("sectionId"), "sectionId");
+                    int calendarConfigId = parseRequiredInt(request.getParameter("calendarConfigId"), "calendarConfigId");
+                    List<Integer> subjectIds = parseCsvIntList(request.getParameter("subjectIds"));
+                    String versionName = request.getParameter("versionName");
+
+                    // Module 1's "Subject-only mode" / "Teacher-only mode" / "validation when both empty"
+                    // is enforced right here: subjectIds being empty means "schedule everything", which
+                    // is the correct behaviour UNLESS the frontend explicitly flags a restricted mode.
+                    String mode = request.getParameter("mode"); // "subjectOnly", "teacherOnly", or null/"full"
+                    if (("subjectOnly".equals(mode) || "teacherOnly".equals(mode)) && subjectIds.isEmpty()) {
+                        throw new IllegalArgumentException(
+                            "At least one subject must be selected when using Subject-only or Teacher-only mode.");
+                    }
+
+                    int newVersionId = generationService.generateAndSave(sectionId, calendarConfigId, subjectIds, versionName);
+                    writeCreated(response, Map.of("timetableVersionId", newVersionId));
+                }
+                case "regenerate" -> {
+                    int versionId = parseRequiredInt(request.getParameter("versionId"), "versionId");
+                    int newVersionId = generationService.regenerate(versionId);
+                    writeCreated(response, Map.of("timetableVersionId", newVersionId));
+                }
+                case "duplicate" -> {
+                    int versionId = parseRequiredInt(request.getParameter("versionId"), "versionId");
+                    String newName = request.getParameter("newVersionName");
+                    int newVersionId = generationService.duplicate(versionId, newName);
+                    writeCreated(response, Map.of("timetableVersionId", newVersionId));
+                }
+                case "load" -> {
+                    int sectionId = parseRequiredInt(request.getParameter("sectionId"), "sectionId");
+                    int versionId = parseRequiredInt(request.getParameter("versionId"), "versionId");
+                    persistenceService.loadVersion(sectionId, versionId);
+                    writeSuccess(response, Map.of("loaded", true));
+                }
+                case "delete" -> {
+                    int versionId = parseRequiredInt(request.getParameter("versionId"), "versionId");
+                    persistenceService.deleteVersion(versionId);
+                    writeSuccess(response, Map.of("deleted", true));
+                }
+                default -> writeError(response, new IllegalArgumentException("Unknown action: " + action));
+            }
+        } catch (Exception e) {
+            writeError(response, e);
+        }
+    }
+
+    private List<Integer> parseCsvIntList(String csv) {
+        List<Integer> result = new ArrayList<>();
+        if (csv == null || csv.isBlank()) {
+            return result;
+        }
+        for (String part : csv.split(",")) {
+            String trimmed = part.trim();
+            if (!trimmed.isEmpty()) {
+                result.add(Integer.parseInt(trimmed));
+            }
+        }
+        return result;
+    }
+
+    private Map<String, Object> versionToMap(TimetableVersion version) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("timetableVersionId", version.getTimetableVersionId());
+        map.put("sectionId", version.getSectionId());
+        map.put("sectionLabel", version.getSectionLabel());
+        map.put("versionName", version.getVersionName());
+        map.put("qualityScore", version.getQualityScore());
+        map.put("isActive", version.isActive());
+        map.put("createdAt", version.getCreatedAt());
+        return map;
+    }
+
+    private List<Object> slotsToList(List<TimetableSlot> slots) {
+        List<Object> result = new ArrayList<>();
+        for (TimetableSlot slot : slots) {
+            Map<String, Object> map = new LinkedHashMap<>();
+            map.put("dayIndex", slot.getDayIndex());
+            map.put("periodIndex", slot.getPeriodIndex());
+            map.put("subjectId", slot.getSubjectId());
+            map.put("subjectName", slot.getSubjectName());
+            map.put("facultyId", slot.getFacultyId());
+            map.put("facultyName", slot.getFacultyName());
+            map.put("isLabBlockStart", slot.isLabBlockStart());
+            result.add(map);
+        }
+        return result;
+    }
+}
